@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Nothing to reconnect: DeckStudio needs no databases or authenticated services in an orb.
+set -euo pipefail
