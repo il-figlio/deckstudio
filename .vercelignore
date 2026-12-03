@@ -29,4 +29,6 @@ assets/logos/app-ante-*
 assets/glyphs/app-ante-*
 # this Mac's own plugins (internal tools): plugins/local/<id>/deckstudio.json, on by default, never committed
 plugins/local/
+# Amp orb portal registrations
+.amp/portals/*
 .git/
