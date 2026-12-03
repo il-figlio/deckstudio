@@ -11,6 +11,7 @@ import dns from 'node:dns'
 import https from 'node:https'
 import { execFile, spawn } from 'node:child_process'
 import { GrokBots } from './grokbots.mjs'
+import { hashOf, sameContent, sameStat } from './scan-cache.mjs'
 import { GROK, MAX_BOTS, MAX_DOC, PROVIDER_RE, botFace, botPress, botThumb, cleanStatus, findBot, listBots, normalizeBot, parseBotDocs, pressText, providerId, providerTrust, splitDocs } from './bot-schema.mjs'
 
 const HOME_DIR = process.env.DECKSTUDIO_HOME || path.join(process.env.HOME, '.deckstudio')
@@ -26,7 +27,7 @@ const quiet = b => ({ ...b, awaiting: false, unread: 0, stale: true })
 export class BotHub {
   constructor() {
     this.grok = new GrokBots()
-    this.files = new Map()    // file name → { mtime, docs, error }
+    this.files = new Map()    // file name → { mtime, size, readAt, hash, docs, error } (see scan-cache.mjs)
     this.commands = new Map() // provider id → { cfg, doc, error, at, timer, child }
     this.plugins = new Map()  // provider id (= plugin id) → { name, doc (bots/v1, parsed), error, stale, trust: { allowShell, schemes } }
     this.images = new Map()   // https avatar url → { data, fails, retryAt, busy } (LRU order)
@@ -51,13 +52,17 @@ export class BotHub {
     for (const f of names) {
       const file = path.join(BOTS_DIR, f)
       try {
+        const readAt = Date.now()
         const st = fs.statSync(file)
         if (!st.isFile()) continue
         const prev = this.files.get(f)
-        if (prev && prev.mtime === st.mtimeMs) continue
-        if (st.size > MAX_DOC) { this.files.set(f, { mtime: st.mtimeMs, docs: [], error: `file over ${mb}` }); changed = true; continue }
+        const stat = { mtime: st.mtimeMs, size: st.size, readAt }
+        if (sameStat(prev, st)) continue
+        if (st.size > MAX_DOC) { this.files.set(f, { ...stat, docs: [], error: `file over ${mb}` }); changed = true; continue }
+        const text = fs.readFileSync(file, 'utf8'), hash = hashOf(text)
+        if (sameContent(prev, st, hash, readAt)) continue
         let docs = [], error = null
-        try { docs = parseBotDocs(fs.readFileSync(file, 'utf8'), fallbackOf(f)) }
+        try { docs = parseBotDocs(text, fallbackOf(f)) }
         catch (e) {
           error = e.message.slice(0, 160)
           // half-written (or briefly broken): keep showing the last good version instead of flickering off
@@ -65,7 +70,7 @@ export class BotHub {
         }
         // Grok Bot is read live; a file can't impersonate it
         docs = docs.filter(d => d.provider !== GROK.id)
-        this.files.set(f, { mtime: st.mtimeMs, docs, error }); changed = true
+        this.files.set(f, { ...stat, hash, docs, error }); changed = true
       } catch {}
     }
     return changed
