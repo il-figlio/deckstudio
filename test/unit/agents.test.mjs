@@ -178,6 +178,18 @@ await t('stale sessions (over a day) drop off', () => {
   assert.equal(hub.list().filter(a => a.provider === 'my-app').length, 0)
   assert.equal(hub.providers().find(p => p.id === 'my-app').stale, 1)
 })
+await t('a rewrite within the same mtime tick is still read (same size too)', () => {
+  const file = path.join(DIR, 'tick.json'), tick = new Date(Math.floor(Date.now() / 1000) * 1000)
+  const write = name => { fs.writeFileSync(file, JSON.stringify({ provider: 'tick', name, sessions: [{ id: 's', state: 'working' }] })); fs.utimesSync(file, tick, tick) }
+  write('Tick A')
+  hub.scan()
+  assert.equal(hub.providers().find(p => p.id === 'tick').name, 'Tick A')
+  write('Tick B') // same size and, pinned, the same mtime: only the content shows the change
+  hub.scan()
+  assert.equal(hub.providers().find(p => p.id === 'tick').name, 'Tick B')
+  fs.rmSync(file)
+  hub.scan()
+})
 await t('push: doc + merge; rex reserved; status upsert/remove', () => {
   assert.throws(() => hub.push({ provider: 'rex', sessions: [] }), /rex/)
   hub.push({ provider: 'tool-x', name: 'Tool X', sessions: [{ id: 'a', state: 'working' }, { id: 'b', state: 'idle' }] })

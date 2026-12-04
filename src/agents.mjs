@@ -11,6 +11,7 @@ import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { RexAgents, REX_BUNDLE } from './rex.mjs'
+import { hashOf, sameContent, sameStat } from './scan-cache.mjs'
 import { PROVIDER_RE, activityMs } from './bot-schema.mjs'
 import { AGENT_SCHEMA, BUILTIN_PROVIDERS, MAX_AGENT_DOC, MAX_SESSIONS, STALE_MS, agentPress, agentTrust, attentionOf, cleanAgentStatus, countAgents, parseAgentDocs, sortAgents, splitAgentDocs } from './agent-schema.mjs'
 
@@ -38,7 +39,7 @@ export class AgentHub extends EventEmitter {
     super()
     this.cfg = cfg                // profile.agentProviders: what the user enabled / allowed per provider
     this.rex = rex
-    this.files = new Map()        // file name → { mtime, docs, error }
+    this.files = new Map()        // file name → { mtime, size, readAt, hash, docs, error } (see scan-cache.mjs)
     this.startedAt = Date.now()
     this.seen = new Map(Object.entries(this.loadSeen())) // "provider:id" → ms the user last looked (rex keeps its own)
     this.firstSeen = new Map()
@@ -77,18 +78,22 @@ export class AgentHub extends EventEmitter {
     for (const f of names) {
       const file = path.join(AGENTS_DIR, f)
       try {
+        const readAt = Date.now()
         const st = fs.statSync(file)
         if (!st.isFile()) continue
         const prev = this.files.get(f)
-        if (prev && prev.mtime === st.mtimeMs) continue
-        if (st.size > MAX_AGENT_DOC) { this.files.set(f, { mtime: st.mtimeMs, docs: [], error: 'file over 1 MB' }); changed = true; continue }
+        const stat = { mtime: st.mtimeMs, size: st.size, readAt }
+        if (sameStat(prev, st)) continue
+        if (st.size > MAX_AGENT_DOC) { this.files.set(f, { ...stat, docs: [], error: 'file over 1 MB' }); changed = true; continue }
+        const text = fs.readFileSync(file, 'utf8'), hash = hashOf(text)
+        if (sameContent(prev, st, hash, readAt)) continue
         let docs = [], error = null
-        try { docs = parseAgentDocs(fs.readFileSync(file, 'utf8'), fallbackOf(f)) }
+        try { docs = parseAgentDocs(text, fallbackOf(f)) }
         catch (e) { error = e.message.slice(0, 160); if (prev?.docs.length) { docs = prev.docs; error += ' (showing the last good version)' } }
         docs = docs.filter(d => d.provider !== 'rex') // Rex is read live; a file can't impersonate it
         // a session with no updatedAt of its own changed when its file did
         for (const d of docs) for (const s of d.sessions) if (!s.updatedAt) s.updatedAt = st.mtimeMs
-        this.files.set(f, { mtime: st.mtimeMs, docs, error }); changed = true
+        this.files.set(f, { ...stat, hash, docs, error }); changed = true
       } catch {}
     }
     if (changed) this.alerts(quiet)
