@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Prepares an Amp orb to build and test DeckStudio (mirrors the Linux job in .github/workflows/ci.yml).
+# Idempotent: a warm orb skips work that is already done.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+step() { echo "==> $1"; SECONDS=0; }
+done_step() { echo "    done in ${SECONDS}s"; }
+
+# shell actions and status commands run under /bin/zsh, as on macOS; the unit tests need it
+step "zsh"
+if [ ! -x /bin/zsh ]; then
+  sudo apt-get update -qq
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq zsh
+fi
+done_step
+
+node_major="$(node -p 'process.versions.node.split(".")[0]')"
+if [ "$node_major" -lt 22 ]; then
+  echo "DeckStudio needs Node >= 22; this orb has $(node -v)" >&2
+  exit 1
+fi
+
+# npm ci deletes node_modules first, so only run it when the lockfile changed since the last install
+npm_install() {
+  local dir="$1"
+  step "npm ci ($dir)"
+  if [ -f "$dir/node_modules/.package-lock.json" ] && cmp -s "$dir/package-lock.json" "$dir/node_modules/.deckstudio-lock"; then
+    echo "    up to date"
+  else
+    (cd "$dir" && npm ci --no-audit --no-fund)
+    cp "$dir/package-lock.json" "$dir/node_modules/.deckstudio-lock"
+  fi
+  done_step
+}
+npm_install .
+npm_install editor
+
+# Playwright's Chromium for the demo e2e audits (npm run test:e2e); a no-op when the pinned build is present
+step "Playwright Chromium"
+npx --no-install playwright install chromium
+chrome="$(node -e 'console.log(require("playwright").chromium.executablePath())')"
+if ldd "$chrome" 2>/dev/null | grep -q "not found"; then
+  sudo env PATH="$PATH" npx --no-install playwright install-deps chromium
+fi
+done_step
